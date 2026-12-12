@@ -214,5 +214,6 @@
     "locale": "en-IN",
     "geo": [12.9716, 77.5946],
     "device": {"name": "Galaxy S24, Chrome (Chromium)", "emulate": "Galaxy S24", "theme": "light", "increase_contrast": true}
-  }
+  },
+  {"id": "dukaan", "platform": "web", "profile": "Second-hand mobile shop owner in a small town, 45, reads Hindi, careful with money.", "goal": "Understand in Hindi what the software does for his shop and what it costs, without calling anyone.", "locale": "hi-IN", "geo": [23.0225, 72.5714], "device": {"name": "Redmi-class Android, Chrome (Chromium)", "emulate": "Pixel 7", "theme": "light"}}
 ]
