@@ -524,6 +524,20 @@ jobs:
           GH_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN || github.token }}
         run: bash scripts/bug_report.sh
 
+      # Mobile Praman app: the demo login comes from two repository secrets (APP_LOGIN_ID, APP_LOGIN_PASSWORD)
+      # and is written to a file that exists only on this runner. It is never committed (public repo),
+      # and GitHub masks both values in the logs. Only results.enc/ is uploaded.
+      - name: App demo login (runtime file only)
+        if: inputs.brief == 'briefs/mobilepraman-app.md'
+        env:
+          APP_LOGIN_ID: ${{ secrets.APP_LOGIN_ID }}
+          APP_LOGIN_PASSWORD: ${{ secrets.APP_LOGIN_PASSWORD }}
+        run: |
+          if [ -z "$APP_LOGIN_ID" ] || [ -z "$APP_LOGIN_PASSWORD" ]; then
+            echo "Secrets APP_LOGIN_ID and APP_LOGIN_PASSWORD are missing: add them in Settings, Secrets and variables, Actions."; exit 1
+          fi
+          printf 'Mobile number: %s\nFixed code (type it where the OTP is asked): %s\n' "$APP_LOGIN_ID" "$APP_LOGIN_PASSWORD" > briefs/app-login.txt
+
       # Hosts of block_hosts are blocked inside the browser (scripts/web/browser.py):
       # the tester is told where a link to one of them would have gone.
       - name: Browser + agent
