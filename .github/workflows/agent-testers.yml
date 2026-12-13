@@ -528,7 +528,7 @@ jobs:
       # and is written to a file that exists only on this runner. It is never committed (public repo),
       # and GitHub masks both values in the logs. Only results.enc/ is uploaded.
       - name: App demo login (runtime file only)
-        if: inputs.brief == 'briefs/mobilepraman-app.md'
+        if: startsWith(inputs.brief, 'briefs/mobilepraman-app')
         env:
           APP_LOGIN_ID: ${{ secrets.APP_LOGIN_ID }}
           APP_LOGIN_PASSWORD: ${{ secrets.APP_LOGIN_PASSWORD }}
@@ -560,6 +560,8 @@ jobs:
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           BLOCK_HOSTS: ${{ inputs.block_hosts }}
           RECORD_VIDEO: ${{ inputs.record_video }}
+          # A cap on the agent's turns for the long break test (no input left: workflow_dispatch takes 25)
+          MAX_TURNS: ${{ inputs.brief == 'briefs/mobilepraman-app-break.md' && '140' || '' }}
         run: bash scripts/web/run_agent.sh
 
       # The agent can Write (and the app's build code can write) to the workspace, and this step

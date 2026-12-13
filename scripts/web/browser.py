@@ -7,9 +7,11 @@ scroll position and its state live in this process, behind a small HTTP server o
   python3 scripts/web/browser.py tap X Y      one gesture (what gesture.sh runs)
 On iPhones (WebKit) Playwright has no touch scroll: scroll and swipe move what a finger would move,
 from the element under it (touch-action respected), with script (scripts/web/page_js.py).
+A device without touch (a laptop: "Desktop Chrome") gets the mouse: click, drag and wheel.
 Env for serve: WEB_URL, WEB_DEVICE (a Playwright device name: iPhones run on WebKit, Android
-phones on Chromium), LOCALE, GEO "lat,lon", THEME, REDUCE_MOTION, INCREASE_CONTRAST,
-BLOCK_HOSTS, RECORD_VIDEO, PERSONA. WEB_PORT (default 9333) for both sides.
+phones and laptops on Chromium), LOCALE, GEO "lat,lon", THEME, REDUCE_MOTION, INCREASE_CONTRAST,
+BLOCK_HOSTS, RECORD_VIDEO, PERSONA, UPLOAD_DIR (the only files `upload` can pick).
+WEB_PORT (default 9333) for both sides.
 Requests and WebSockets to BLOCK_HOSTS are aborted; a link that tried to open one is reported with
 its URL. Playwright routes only see the first URL of a redirect: the workflow also blocks the hosts
 in /etc/hosts and the firewall.
@@ -33,6 +35,16 @@ from page_js import CHOOSE_JS, ELEMENTS_JS, PAN_JS, SELECT_FOCUSED_JS
 PORT = int(os.environ.get("WEB_PORT", "9333"))
 MAX_EVENTS = 40
 LOCAL = build_opener(ProxyHandler({}))  # the browser is on this machine: never through an HTTP proxy
+# Bigger text, as a font size setting gives a page: the root font size grows (rem/em text with it)
+FONT_JS = """(scale) => {
+  const html = document.documentElement;
+  html.style.removeProperty('font-size');
+  if (scale === 1) return 'normal text size';
+  const base = parseFloat(getComputedStyle(html).fontSize);
+  html.style.setProperty('font-size', (base * scale) + 'px', 'important');
+  return 'text sized in rem/em is now ' + Math.round(scale * 100) + '% (root ' + base + 'px to '
+    + Math.round(base * scale) + 'px); text in fixed px stays as it is';
+}"""
 
 
 def host_blocked(url, hosts):
@@ -77,6 +89,9 @@ class Browser:
     def __init__(self, pw, env):
         device = dict(pw.devices[env.get("WEB_DEVICE", "iPhone 15")])
         self.engine = device.pop("default_browser_type")
+        self.has_touch = bool(device.get("has_touch"))  # phones; a laptop has the mouse only
+        self.offline = False
+        self.upload_dir = env.get("UPLOAD_DIR", "")
         self.hosts = env.get("BLOCK_HOSTS", "").split()
         self.home = (urlsplit(env["WEB_URL"]).hostname or "").lower()
         self.events, self.pages, self.blocked_link = {}, [], False
@@ -211,22 +226,33 @@ class Browser:
         p = self.page
         state = p.evaluate(ELEMENTS_JS)
         p.screenshot(path=a[0], scale="css", timeout=30000)
+        if self.offline:
+            self.note("the network is off: gesture.sh offline off turns it back on")
         state.update(url=p.url, title=p.title(), tabs=len(self.pages), engine=self.engine, events=self.events_out())
         return state
 
+    def tap(self, x, y):
+        """A finger on a phone, a mouse click on a device without touch (a laptop)."""
+        if self.has_touch:
+            self.page.touchscreen.tap(*self.to_input(x, y))
+        else:
+            self.page.mouse.click(*self.to_input(x, y))
+
     def cmd_tap(self, a):
         x, y = numbers(a[:2])
-        self.page.touchscreen.tap(*self.to_input(x, y))
+        self.tap(x, y)
 
     def cmd_long_press(self, a):
         x, y = numbers(a[:2])
-        (self.touch if self.engine == "chromium" else self.drag)([(x, y)], hold=1.0)
+        (self.touch if self.engine == "chromium" and self.has_touch else self.drag)([(x, y)], hold=1.0)
 
     def cmd_swipe(self, a):
         x1, y1, x2, y2 = numbers(a[:4])
         steps = [(x1 + (x2 - x1) * i / 12, y1 + (y2 - y1) * i / 12) for i in range(13)]
-        if self.engine == "chromium":
+        if self.engine == "chromium" and self.has_touch:
             self.touch(steps)
+        elif not self.has_touch:
+            self.drag(steps)  # a laptop: the mouse
         elif self.page.evaluate(PAN_JS, [x1, y1, x1 - x2, y1 - y2]) != "scrolled":
             self.drag(steps)  # the page handles the finger itself (touch-action), or nothing scrolls there
 
@@ -234,12 +260,13 @@ class Browser:
         p = self.page
         w, h = p.viewport_size["width"], p.viewport_size["height"]
         dy = round(h * 0.6) * (-1 if a and a[0] == "up" else 1)
-        if self.engine == "chromium":  # a real touch scroll from the middle of the screen
+        if self.engine == "chromium":  # a real touch scroll from the middle of the screen (a laptop: the wheel)
             x, y = self.to_input(w // 2, h // 2)
             cdp = self.context.new_cdp_session(p)
+            source = "touch" if self.has_touch else "mouse"
             cdp.send(
                 "Input.synthesizeScrollGesture",
-                {"x": x, "y": y, "yDistance": -dy, "gestureSourceType": "touch", "speed": 1200},
+                {"x": x, "y": y, "yDistance": -dy, "gestureSourceType": source, "speed": 1200},
             )
             cdp.detach()
         elif p.evaluate(PAN_JS, [w // 2, h // 2, 0, dy]) == "blocked":  # WebKit: no touch scroll in Playwright
@@ -256,6 +283,46 @@ class Browser:
         out = self.page.evaluate(CHOOSE_JS, [x, y, a[2] if len(a) > 2 else ""])
         self.settle()
         return out
+
+    def cmd_upload(self, a):
+        """Taps X Y and gives the file picker that opens one of the prepared test files (UPLOAD_DIR only)."""
+        from playwright.sync_api import TimeoutError as PickerTimeout
+
+        folder = self.upload_dir
+        files = sorted(os.listdir(folder)) if folder and os.path.isdir(folder) else []
+        if len(a) < 3 or a[2] not in files:  # the name of a prepared file: never a path, never another file
+            return {"error": f"upload takes X Y FILE, FILE one of: {', '.join(files) or 'none (no UPLOAD_DIR)'}"}
+        x, y = numbers(a[:2])
+        try:
+            with self.page.expect_file_chooser(timeout=8000) as chooser:
+                self.tap(x, y)
+        except PickerTimeout:
+            self.settle()
+            return {"ok": False, "note": "no file picker opened: tap the button or field that picks a file"}
+        chooser.value.set_files(os.path.join(folder, a[2]))
+        self.settle()
+        return {"ok": True, "note": f"picked {a[2]}"}
+
+    def cmd_offline(self, a):
+        """offline on | off: the device loses its network, then gets it back; the page stays as it is."""
+        if not a or a[0] not in ("on", "off"):
+            return {"error": "offline takes on or off"}
+        self.offline = a[0] == "on"
+        self.context.set_offline(self.offline)
+        self.pump(500)
+        return {"ok": True, "note": "network off" if self.offline else "network back on"}
+
+    def cmd_font(self, a):
+        """font SCALE (1 to 2): text as with a bigger font size setting, font 1 = normal. A reload undoes it."""
+        try:
+            scale = float(a[0]) if a else 0.0
+        except ValueError:
+            scale = 0.0
+        if not 1 <= scale <= 2:
+            return {"error": "font takes a scale from 1 (normal) to 2"}
+        out = self.page.evaluate(FONT_JS, scale)
+        self.settle()
+        return {"ok": True, "note": out}
 
     def cmd_back(self, a):
         p = self.page
